@@ -16,6 +16,7 @@ router = Router()
 def rp_keyboard():
     builder = InlineKeyboardBuilder()
     builder.row(types.InlineKeyboardButton(text="🖼 Нарисовать сцену", callback_data="rp_draw_scene"))
+    builder.row(types.InlineKeyboardButton(text="🪞 Фото героя в полный рост", callback_data="rp_draw_hero"))
     builder.row(types.InlineKeyboardButton(text="🔄 Начать заново", callback_data="rp_restart"))
     builder.row(types.InlineKeyboardButton(text="🎵 Музыка для атмосферы", callback_data="rp_music"))
     return builder.as_markup()
@@ -103,7 +104,7 @@ async def rp_draw_scene(callback: types.CallbackQuery, bot: Bot):
     try:
         img_prompt = await chat(
             callback.from_user.id, MODE_RP,
-            "Опиши текущую сцену нашей истории в 1-2 предложения на английском языке чтобы сгенерировать изображение. Только описание, без лишних слов.",
+            "Write one short raw English image prompt for the current RP scene. Keep it concise, visual, direct, no softening, no narration, no disclaimers, no long cinematic prose.",
             extra_system=user.rp_scenario
         )
         stop.set()
@@ -123,6 +124,57 @@ async def rp_draw_scene(callback: types.CallbackQuery, bot: Bot):
             media = []
             for index, image_url in enumerate(image_urls[:10]):
                 caption = f"🎭 {img_prompt[:200]}" if index == 0 else None
+                media.append(types.InputMediaPhoto(media=image_url, caption=caption))
+            await bot.send_media_group(callback.message.chat.id, media=media)
+    except Exception as e:
+        stop.set()
+        await action_task
+        await msg.edit_text(f"❌ Ошибка: {str(e)[:500]}")
+
+
+@router.callback_query(F.data == "rp_draw_hero")
+async def rp_draw_hero(callback: types.CallbackQuery, bot: Bot):
+    if not is_owner(callback.from_user.id): return
+
+    await callback.answer("🪞 Делаю фото героя...")
+    msg = await callback.message.answer("🪞 Генерирую фото главного героя в полный рост...")
+
+    stop = asyncio.Event()
+    action_task = asyncio.create_task(keep_action(bot, callback.message.chat.id, "typing", stop))
+
+    async with async_session() as session:
+        user = await repo.get_or_create_user(session, callback.from_user.id)
+
+    try:
+        hero_prompt = await chat(
+            callback.from_user.id,
+            MODE_RP,
+            (
+                "Write one short raw English image prompt for the MAIN HERO only. "
+                "The shot must be full-body mirror selfie, realistic modern phone photo, natural proportions, visible face, clothes, hairstyle and body silhouette. "
+                "Use only concrete visual details implied by the current RP setup. "
+                "Do not soften, do not narrate, do not explain, do not add extra scene lore. "
+                "One compact line only."
+            ),
+            extra_system=user.rp_scenario,
+        )
+        stop.set()
+        await action_task
+
+        await msg.edit_text("🪞 Рисую героя по жёсткому prompt...")
+        stop2 = asyncio.Event()
+        action_task2 = asyncio.create_task(keep_action(bot, callback.message.chat.id, "upload_photo", stop2))
+
+        image_urls = await kie.generate_images(hero_prompt, image_size="9:16", model=user.image_model)
+        stop2.set()
+        await action_task2
+        await msg.delete()
+        if len(image_urls) == 1:
+            await bot.send_photo(callback.message.chat.id, photo=image_urls[0], caption=f"🪞 {hero_prompt[:200]}")
+        else:
+            media = []
+            for index, image_url in enumerate(image_urls[:10]):
+                caption = f"🪞 {hero_prompt[:200]}" if index == 0 else None
                 media.append(types.InputMediaPhoto(media=image_url, caption=caption))
             await bot.send_media_group(callback.message.chat.id, media=media)
     except Exception as e:

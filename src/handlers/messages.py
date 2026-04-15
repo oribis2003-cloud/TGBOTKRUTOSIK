@@ -16,6 +16,10 @@ router = Router()
 # Паттерны для перехвата тегов генерации
 IMAGE_TAG_RE = re.compile(r'\[GEN_IMAGE:\s*(.+?)\]', re.IGNORECASE)
 MUSIC_TAG_RE = re.compile(r'\[GEN_MUSIC:\s*(.+?)\]', re.IGNORECASE)
+EXPLICIT_IMAGE_REQUEST_RE = re.compile(
+    r"(сделай|создай|сгенерируй|нарисуй|покажи|хочу|нужн[ао]?|make|create|generate|draw)\s+.{0,40}(фото|картин|изображен|арт|визуал|image|photo|picture|art)",
+    re.IGNORECASE | re.DOTALL,
+)
 
 
 async def keep_action(bot: Bot, chat_id: int, action: str, stop_event: asyncio.Event):
@@ -35,13 +39,27 @@ def strip_tags(text: str) -> str:
     return text.strip()
 
 
-async def process_media_tags(bot: Bot, chat_id: int, reply_text: str, image_model: str | None = None, music_model: str | None = None):
+def user_explicitly_requested_image(text: str) -> bool:
+    normalized = (text or "").strip()
+    if not normalized:
+        return False
+    return bool(EXPLICIT_IMAGE_REQUEST_RE.search(normalized))
+
+
+async def process_media_tags(
+    bot: Bot,
+    chat_id: int,
+    reply_text: str,
+    image_model: str | None = None,
+    music_model: str | None = None,
+    allow_image_generation: bool = True,
+):
     """
     Ищет теги [GEN_IMAGE: ...] и [GEN_MUSIC: ...] в ответе LLM.
     Автоматически генерирует и отправляет медиа.
     """
     # Обработка изображений
-    image_matches = IMAGE_TAG_RE.findall(reply_text)
+    image_matches = IMAGE_TAG_RE.findall(reply_text) if allow_image_generation else []
     for img_prompt in image_matches:
         img_prompt = img_prompt.strip()
         if not img_prompt:
@@ -142,7 +160,15 @@ async def handle_text(message: types.Message, bot: Bot):
             await status_msg.delete()
 
         # Обрабатываем теги генерации медиа
-        await process_media_tags(bot, message.chat.id, reply_text, image_model=user.image_model, music_model=user.music_model)
+        allow_image_generation = user.mode != "ordinary" or user_explicitly_requested_image(message.text)
+        await process_media_tags(
+            bot,
+            message.chat.id,
+            reply_text,
+            image_model=user.image_model,
+            music_model=user.music_model,
+            allow_image_generation=allow_image_generation,
+        )
 
     except Exception as e:
         stop.set()
@@ -210,7 +236,15 @@ async def handle_voice(message: types.Message, bot: Bot):
             await status_msg.delete()
 
         # Обрабатываем теги генерации
-        await process_media_tags(bot, message.chat.id, reply_text, image_model=user.image_model, music_model=user.music_model)
+        allow_image_generation = user.mode != "ordinary" or user_explicitly_requested_image(transcribed_text)
+        await process_media_tags(
+            bot,
+            message.chat.id,
+            reply_text,
+            image_model=user.image_model,
+            music_model=user.music_model,
+            allow_image_generation=allow_image_generation,
+        )
 
     except Exception as e:
         await status_msg.edit_text(f"❌ Ошибка: {str(e)[:500]}")
