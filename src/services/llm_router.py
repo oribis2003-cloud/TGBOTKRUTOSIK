@@ -17,11 +17,19 @@ from src.services.relationship_service import (
     calculate_growth_points,
     determine_evolution_stage,
 )
+from src.services.rp_memory_service import (
+    build_rp_memory_context,
+    generate_rp_memory_update,
+    should_refresh_rp_memory,
+)
 from src.services.truth_service import build_reality_instruction, sanitize_reply
 from src.services.web_search import format_search_context, search_public_web
 import aiohttp
 import json
+import logging
 import re
+
+logger = logging.getLogger(__name__)
 
 # Описание инструментов, доступных ИИ
 TOOLS_DESCRIPTION = (
@@ -84,19 +92,54 @@ SYSTEM_PROMPTS = {
 }
 
 
-async def chat(user_id: int, mode: str, user_message: str, extra_system: str = None) -> str:
+async def chat(
+    user_id: int,
+    mode: str,
+    user_message: str,
+    extra_system: str = None,
+    chat_id: int | None = None,
+    message_thread_id: int | None = None,
+) -> str:
     """
     Отправляет сообщение в нужную LLM (Grok или Qwen) с учётом контекста из БД.
     Возвращает ответ ассистента.
     """
     async with async_session() as session:
         # 1. Получаем историю и профиль пользователя
-        user = await repo.get_or_create_user(session, user_id)
-        active_session = await repo.get_active_session(session, user_id, mode, create_if_missing=True)
-        history = await repo.get_history(session, user_id, mode, session_id=active_session.id if active_session else None)
+        user = await repo.get_or_create_user(
+            session,
+            user_id,
+            chat_id=chat_id,
+            message_thread_id=message_thread_id,
+        )
+        active_session = await repo.get_active_session(
+            session,
+            user_id,
+            mode,
+            create_if_missing=True,
+            chat_id=chat_id,
+            message_thread_id=message_thread_id,
+        )
+        history = await repo.get_history(
+            session,
+            user_id,
+            mode,
+            session_id=active_session.id if active_session else None,
+            chat_id=chat_id,
+            message_thread_id=message_thread_id,
+        )
 
         # 2. Сохраняем новое сообщение пользователя
-        await repo.add_message(session, user_id, mode, "user", user_message, session_id=active_session.id if active_session else None)
+        await repo.add_message(
+            session,
+            user_id,
+            mode,
+            "user",
+            user_message,
+            session_id=active_session.id if active_session else None,
+            chat_id=chat_id,
+            message_thread_id=message_thread_id,
+        )
 
     # 3. Строим список сообщений для API
     system_prompt = SYSTEM_PROMPTS.get(mode, SYSTEM_PROMPTS["ordinary"])
@@ -116,6 +159,9 @@ async def chat(user_id: int, mode: str, user_message: str, extra_system: str = N
         }
         relationship_context = build_relationship_context(relationship)
         system_prompt = f"{system_prompt}\n\n{relationship_context}"
+        rp_memory_context = build_rp_memory_context(active_session)
+        if rp_memory_context:
+            system_prompt = f"{system_prompt}\n\n{rp_memory_context}"
 
     if mode != MODE_RP:
         web_context = await _maybe_build_ordinary_web_context(user, user_message)
@@ -148,8 +194,24 @@ async def chat(user_id: int, mode: str, user_message: str, extra_system: str = N
 
     # 6. Сохраняем ответ ассистента в историю
     async with async_session() as session:
-        active_session = await repo.get_active_session(session, user_id, mode, create_if_missing=True)
-        await repo.add_message(session, user_id, mode, "assistant", reply, session_id=active_session.id if active_session else None)
+        active_session = await repo.get_active_session(
+            session,
+            user_id,
+            mode,
+            create_if_missing=True,
+            chat_id=chat_id,
+            message_thread_id=message_thread_id,
+        )
+        await repo.add_message(
+            session,
+            user_id,
+            mode,
+            "assistant",
+            reply,
+            session_id=active_session.id if active_session else None,
+            chat_id=chat_id,
+            message_thread_id=message_thread_id,
+        )
         await repo.touch_interaction(session, user_id)
         if mode == MODE_RP:
             deltas = analyze_message(user_message)
@@ -163,11 +225,51 @@ async def chat(user_id: int, mode: str, user_message: str, extra_system: str = N
             growth_points = calculate_growth_points(relationship)
             stage = determine_evolution_stage(growth_points)
             await repo.update_evolution(session, user_id, stage)
+            if active_session:
+                try:
+                    message_count = await repo.get_session_messages_count(
+                        session,
+                        user_id,
+                        active_session.id,
+                        chat_id=chat_id,
+                        message_thread_id=message_thread_id,
+                    )
+                    if should_refresh_rp_memory(active_session, message_count):
+                        recent_messages = await repo.get_recent_session_messages(
+                            session,
+                            user_id,
+                            active_session.id,
+                            chat_id=chat_id,
+                            message_thread_id=message_thread_id,
+                        )
+                        summary, scene_state = await generate_rp_memory_update(
+                            active_session.scenario or getattr(user, "rp_scenario", ""),
+                            getattr(active_session, "summary", "") or "",
+                            getattr(active_session, "scene_state", "") or "",
+                            recent_messages,
+                        )
+                        await repo.update_session_narrative_memory(
+                            session,
+                            user_id,
+                            active_session.id,
+                            summary,
+                            scene_state,
+                            message_count,
+                            chat_id=chat_id,
+                            message_thread_id=message_thread_id,
+                        )
+                except Exception as memory_error:
+                    logger.warning("RP memory refresh failed for session %s: %s", active_session.id, memory_error)
 
     return reply
 
 
-async def xai_web_search_answer(user_id: int, query: str) -> str:
+async def xai_web_search_answer(
+    user_id: int,
+    query: str,
+    chat_id: int | None = None,
+    message_thread_id: int | None = None,
+) -> str:
     """
     Legacy helper. Теперь вместо deprecated xAI live search
     используем внешний read-only web search, чтобы режим был бесплатным
@@ -180,6 +282,8 @@ async def xai_web_search_answer(user_id: int, query: str) -> str:
         "ordinary",
         f"Ответь на запрос пользователя, опираясь только на результаты веб-поиска: {query}",
         extra_system=f"{context}\n\nДай краткий grounded-ответ и перечисли источники в конце.",
+        chat_id=chat_id,
+        message_thread_id=message_thread_id,
     )
 
 

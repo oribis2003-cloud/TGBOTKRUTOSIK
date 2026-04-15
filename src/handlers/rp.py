@@ -13,6 +13,21 @@ from src.config import MODE_RP
 router = Router()
 
 
+def message_context(message: types.Message) -> dict:
+    return {
+        "chat_id": message.chat.id,
+        "message_thread_id": getattr(message, "message_thread_id", None),
+    }
+
+
+def callback_context(callback: types.CallbackQuery) -> dict:
+    message = callback.message
+    return {
+        "chat_id": message.chat.id,
+        "message_thread_id": getattr(message, "message_thread_id", None),
+    }
+
+
 def rp_keyboard():
     builder = InlineKeyboardBuilder()
     builder.row(types.InlineKeyboardButton(text="🖼 Нарисовать сцену", callback_data="rp_draw_scene"))
@@ -32,6 +47,7 @@ async def _start_life_mode(message: types.Message, bot: Bot, scenario: str):
             title=session_title,
             scenario=scenario,
             activate=True,
+            **message_context(message),
         )
 
     msg = await message.answer(f"🌟 Собираю жизненную сцену...\n\nСтарт: {scenario}")
@@ -42,7 +58,8 @@ async def _start_life_mode(message: types.Message, bot: Bot, scenario: str):
         first_scene = await chat(
             message.from_user.id, MODE_RP,
             f"Начни жизненную историю пользователя. Стартовые условия: {scenario}. Покажи первую реалистичную сцену, без фэнтези и фантастики.",
-            extra_system=scenario
+            extra_system=scenario,
+            **message_context(message),
         )
         stop.set()
         await action_task
@@ -99,13 +116,14 @@ async def rp_draw_scene(callback: types.CallbackQuery, bot: Bot):
     action_task = asyncio.create_task(keep_action(bot, callback.message.chat.id, "typing", stop))
 
     async with async_session() as session:
-        user = await repo.get_or_create_user(session, callback.from_user.id)
+        user = await repo.get_or_create_user(session, callback.from_user.id, **callback_context(callback))
 
     try:
         img_prompt = await chat(
             callback.from_user.id, MODE_RP,
             "Write one short raw English image prompt for the current RP scene. Keep it concise, visual, direct, no softening, no narration, no disclaimers, no long cinematic prose.",
-            extra_system=user.rp_scenario
+            extra_system=user.rp_scenario,
+            **callback_context(callback),
         )
         stop.set()
         await action_task
@@ -119,13 +137,22 @@ async def rp_draw_scene(callback: types.CallbackQuery, bot: Bot):
         await action_task2
         await msg.delete()
         if len(image_urls) == 1:
-            await bot.send_photo(callback.message.chat.id, photo=image_urls[0], caption=f"🎭 {img_prompt[:200]}")
+            await bot.send_photo(
+                callback.message.chat.id,
+                photo=image_urls[0],
+                caption=f"🎭 {img_prompt[:200]}",
+                message_thread_id=getattr(callback.message, "message_thread_id", None),
+            )
         else:
             media = []
             for index, image_url in enumerate(image_urls[:10]):
                 caption = f"🎭 {img_prompt[:200]}" if index == 0 else None
                 media.append(types.InputMediaPhoto(media=image_url, caption=caption))
-            await bot.send_media_group(callback.message.chat.id, media=media)
+            await bot.send_media_group(
+                callback.message.chat.id,
+                media=media,
+                message_thread_id=getattr(callback.message, "message_thread_id", None),
+            )
     except Exception as e:
         stop.set()
         await action_task
@@ -143,7 +170,7 @@ async def rp_draw_hero(callback: types.CallbackQuery, bot: Bot):
     action_task = asyncio.create_task(keep_action(bot, callback.message.chat.id, "typing", stop))
 
     async with async_session() as session:
-        user = await repo.get_or_create_user(session, callback.from_user.id)
+        user = await repo.get_or_create_user(session, callback.from_user.id, **callback_context(callback))
 
     try:
         hero_prompt = await chat(
@@ -157,6 +184,7 @@ async def rp_draw_hero(callback: types.CallbackQuery, bot: Bot):
                 "One compact line only."
             ),
             extra_system=user.rp_scenario,
+            **callback_context(callback),
         )
         stop.set()
         await action_task
@@ -170,13 +198,22 @@ async def rp_draw_hero(callback: types.CallbackQuery, bot: Bot):
         await action_task2
         await msg.delete()
         if len(image_urls) == 1:
-            await bot.send_photo(callback.message.chat.id, photo=image_urls[0], caption=f"🪞 {hero_prompt[:200]}")
+            await bot.send_photo(
+                callback.message.chat.id,
+                photo=image_urls[0],
+                caption=f"🪞 {hero_prompt[:200]}",
+                message_thread_id=getattr(callback.message, "message_thread_id", None),
+            )
         else:
             media = []
             for index, image_url in enumerate(image_urls[:10]):
                 caption = f"🪞 {hero_prompt[:200]}" if index == 0 else None
                 media.append(types.InputMediaPhoto(media=image_url, caption=caption))
-            await bot.send_media_group(callback.message.chat.id, media=media)
+            await bot.send_media_group(
+                callback.message.chat.id,
+                media=media,
+                message_thread_id=getattr(callback.message, "message_thread_id", None),
+            )
     except Exception as e:
         stop.set()
         await action_task
@@ -194,13 +231,14 @@ async def rp_music(callback: types.CallbackQuery, bot: Bot):
     action_task = asyncio.create_task(keep_action(bot, callback.message.chat.id, "typing", stop))
 
     async with async_session() as session:
-        user = await repo.get_or_create_user(session, callback.from_user.id)
+        user = await repo.get_or_create_user(session, callback.from_user.id, **callback_context(callback))
 
     try:
         music_prompt = await chat(
             callback.from_user.id, MODE_RP,
             "Опиши в 1 строке на английском музыкальный стиль и атмосферу текущей сцены нашей истории (например: 'dark cyberpunk ambient with rain sounds'). Только описание, ничего лишнего.",
-            extra_system=user.rp_scenario
+            extra_system=user.rp_scenario,
+            **callback_context(callback),
         )
         stop.set()
         await action_task
@@ -213,7 +251,12 @@ async def rp_music(callback: types.CallbackQuery, bot: Bot):
         stop2.set()
         await action_task2
         await msg.delete()
-        await bot.send_audio(callback.message.chat.id, audio=music_url, caption=f"🎼 {music_prompt[:200]}")
+        await bot.send_audio(
+            callback.message.chat.id,
+            audio=music_url,
+            caption=f"🎼 {music_prompt[:200]}",
+            message_thread_id=getattr(callback.message, "message_thread_id", None),
+        )
     except Exception as e:
         stop.set()
         await action_task
@@ -225,9 +268,20 @@ async def rp_restart(callback: types.CallbackQuery):
     if not is_owner(callback.from_user.id): return
 
     async with async_session() as session:
-        active_session = await repo.get_active_session(session, callback.from_user.id, MODE_RP, create_if_missing=False)
+        active_session = await repo.get_active_session(
+            session,
+            callback.from_user.id,
+            MODE_RP,
+            create_if_missing=False,
+            **callback_context(callback),
+        )
         if active_session:
-            await repo.clear_history(session, callback.from_user.id, session_id=active_session.id)
+            await repo.clear_history(
+                session,
+                callback.from_user.id,
+                session_id=active_session.id,
+                **callback_context(callback),
+            )
 
     await callback.answer("История сброшена!")
     await callback.message.answer(

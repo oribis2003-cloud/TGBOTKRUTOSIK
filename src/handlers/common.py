@@ -28,6 +28,21 @@ router = Router()
 pending_web_queries: dict[int, str] = {}
 
 
+def message_context(message: types.Message) -> dict:
+    return {
+        "chat_id": message.chat.id,
+        "message_thread_id": getattr(message, "message_thread_id", None),
+    }
+
+
+def callback_context(callback: types.CallbackQuery) -> dict:
+    message = callback.message
+    return {
+        "chat_id": message.chat.id,
+        "message_thread_id": getattr(message, "message_thread_id", None),
+    }
+
+
 def maybe_add_webapp_button(builder: InlineKeyboardBuilder, user_id: int, text: str):
     if not webapp_enabled():
         return
@@ -358,10 +373,10 @@ async def run_web_search_answer(target_message: types.Message, user_id: int, que
     status = await target_message.answer("🌐 Ищу в открытом интернете...")
     try:
         async with async_session() as session:
-            user = await repo.get_or_create_user(session, user_id)
+            user = await repo.get_or_create_user(session, user_id, **message_context(target_message))
 
         if getattr(user, "ordinary_text_model", "qwen") == "grok":
-            answer = await xai_web_search_answer(user_id, query)
+            answer = await xai_web_search_answer(user_id, query, **message_context(target_message))
         else:
             results = await search_public_web(query, limit=5)
             context = format_search_context(query, results)
@@ -370,6 +385,7 @@ async def run_web_search_answer(target_message: types.Message, user_id: int, que
                 MODE_ORDINARY,
                 f"Ответь на запрос пользователя, опираясь только на результаты веб-поиска: {query}",
                 extra_system=f"{context}\n\nДай краткий grounded-ответ и перечисли источники в конце.",
+                **message_context(target_message),
             )
         await status.edit_text(answer)
     except Exception as error:
@@ -385,7 +401,12 @@ async def cmd_start(message: types.Message):
     logger.info(f"User started bot: ID={message.from_user.id}, username={message.from_user.username}")
     
     async with async_session() as session:
-        user = await repo.get_or_create_user(session, message.from_user.id, message.from_user.username)
+        user = await repo.get_or_create_user(
+            session,
+            message.from_user.id,
+            message.from_user.username,
+            **message_context(message),
+        )
 
     await message.answer(
         build_start_text(user, message.from_user.full_name, message.from_user.id),
@@ -398,7 +419,7 @@ async def cmd_start(message: types.Message):
 async def cmd_mode(message: types.Message):
     if not is_owner(message.from_user.id): return
     async with async_session() as session:
-        user = await repo.get_or_create_user(session, message.from_user.id)
+        user = await repo.get_or_create_user(session, message.from_user.id, **message_context(message))
     await message.answer("Выбери режим работы:", reply_markup=get_mode_section_keyboard(message.from_user.id, user.mode))
 
 
@@ -407,7 +428,7 @@ async def cmd_menu(message: types.Message):
     if not is_owner(message.from_user.id):
         return
     async with async_session() as session:
-        user = await repo.get_or_create_user(session, message.from_user.id)
+        user = await repo.get_or_create_user(session, message.from_user.id, **message_context(message))
     await message.answer(
         build_start_text(user, message.from_user.full_name, message.from_user.id),
         reply_markup=get_main_menu_keyboard(user.mode, message.from_user.id),
@@ -420,7 +441,7 @@ async def cmd_settings(message: types.Message):
     if not is_owner(message.from_user.id):
         return
     async with async_session() as session:
-        user = await repo.get_or_create_user(session, message.from_user.id)
+        user = await repo.get_or_create_user(session, message.from_user.id, **message_context(message))
     await message.answer(
         settings_hub_text(user),
         parse_mode="Markdown",
@@ -433,8 +454,8 @@ async def cmd_sessions(message: types.Message):
     if not is_owner(message.from_user.id):
         return
     async with async_session() as session:
-        user = await repo.get_or_create_user(session, message.from_user.id)
-        sessions = await repo.list_sessions(session, message.from_user.id)
+        user = await repo.get_or_create_user(session, message.from_user.id, **message_context(message))
+        sessions = await repo.list_sessions(session, message.from_user.id, **message_context(message))
     await message.answer(
         sessions_text(user, sessions),
         parse_mode="Markdown",
@@ -447,7 +468,7 @@ async def cmd_newsession(message: types.Message):
     if not is_owner(message.from_user.id):
         return
     async with async_session() as session:
-        user = await repo.get_or_create_user(session, message.from_user.id)
+        user = await repo.get_or_create_user(session, message.from_user.id, **message_context(message))
         title = message.text.replace("/newsession", "", 1).strip()
         if user.mode == MODE_RP:
             title = title or "Новая жизнь"
@@ -458,6 +479,7 @@ async def cmd_newsession(message: types.Message):
                 title=title,
                 scenario=title,
                 activate=True,
+                **message_context(message),
             )
         else:
             title = title or "Новый чат"
@@ -467,6 +489,7 @@ async def cmd_newsession(message: types.Message):
                 MODE_ORDINARY,
                 title=title,
                 activate=True,
+                **message_context(message),
             )
     await message.answer(
         f"✅ Создана новая сессия: `{chat_session.title}`",
@@ -479,7 +502,7 @@ async def cmd_models(message: types.Message):
     if not is_owner(message.from_user.id):
         return
     async with async_session() as session:
-        user = await repo.get_or_create_user(session, message.from_user.id)
+        user = await repo.get_or_create_user(session, message.from_user.id, **message_context(message))
     await message.answer(
         settings_models_text(user),
         parse_mode="Markdown",
@@ -492,7 +515,7 @@ async def cmd_voice(message: types.Message):
     if not is_owner(message.from_user.id):
         return
     async with async_session() as session:
-        user = await repo.get_or_create_user(session, message.from_user.id)
+        user = await repo.get_or_create_user(session, message.from_user.id, **message_context(message))
     await message.answer(
         settings_voice_text(user),
         parse_mode="Markdown",
@@ -505,7 +528,7 @@ async def cmd_image_model(message: types.Message):
     if not is_owner(message.from_user.id):
         return
     async with async_session() as session:
-        user = await repo.get_or_create_user(session, message.from_user.id)
+        user = await repo.get_or_create_user(session, message.from_user.id, **message_context(message))
     await message.answer(
         settings_image_model_text(user),
         parse_mode="Markdown",
@@ -523,7 +546,7 @@ async def cmd_music_model(message: types.Message):
     if not is_owner(message.from_user.id):
         return
     async with async_session() as session:
-        user = await repo.get_or_create_user(session, message.from_user.id)
+        user = await repo.get_or_create_user(session, message.from_user.id, **message_context(message))
     await message.answer(
         settings_music_model_text(user),
         parse_mode="Markdown",
@@ -541,7 +564,7 @@ async def cmd_rp_style(message: types.Message):
     if not is_owner(message.from_user.id):
         return
     async with async_session() as session:
-        user = await repo.get_or_create_user(session, message.from_user.id)
+        user = await repo.get_or_create_user(session, message.from_user.id, **message_context(message))
     await message.answer(
         settings_rp_style_text(user),
         parse_mode="Markdown",
@@ -559,7 +582,7 @@ async def cmd_rp_realism(message: types.Message):
     if not is_owner(message.from_user.id):
         return
     async with async_session() as session:
-        user = await repo.get_or_create_user(session, message.from_user.id)
+        user = await repo.get_or_create_user(session, message.from_user.id, **message_context(message))
     await message.answer(
         settings_rp_realism_text(user),
         parse_mode="Markdown",
@@ -577,7 +600,7 @@ async def cmd_text_model(message: types.Message):
     if not is_owner(message.from_user.id):
         return
     async with async_session() as session:
-        user = await repo.get_or_create_user(session, message.from_user.id)
+        user = await repo.get_or_create_user(session, message.from_user.id, **message_context(message))
     await message.answer(
         settings_text_model_text(user),
         parse_mode="Markdown",
@@ -598,7 +621,7 @@ async def cmd_web(message: types.Message):
         )
 
     async with async_session() as session:
-        user = await repo.get_or_create_user(session, message.from_user.id)
+        user = await repo.get_or_create_user(session, message.from_user.id, **message_context(message))
 
     if user.web_access_mode == "off":
         return await message.answer(
@@ -619,8 +642,8 @@ async def cmd_web(message: types.Message):
 async def callback_set_mode(callback: types.CallbackQuery):
     new_mode = callback.data.replace("set_mode_", "")
     async with async_session() as session:
-        await repo.update_user_mode(session, callback.from_user.id, new_mode)
-        user = await repo.get_or_create_user(session, callback.from_user.id)
+        await repo.update_user_mode(session, callback.from_user.id, new_mode, **callback_context(callback))
+        user = await repo.get_or_create_user(session, callback.from_user.id, **callback_context(callback))
     
     await callback.answer(f"Режим изменен на {new_mode}")
     if "Выбор режима" in (callback.message.text or ""):
@@ -640,10 +663,16 @@ async def callback_set_mode(callback: types.CallbackQuery):
 @router.callback_query(F.data == "clear_history")
 async def callback_clear_history(callback: types.CallbackQuery):
     async with async_session() as session:
-        user = await repo.get_or_create_user(session, callback.from_user.id)
-        active_session = await repo.get_active_session(session, callback.from_user.id, user.mode, create_if_missing=False)
+        user = await repo.get_or_create_user(session, callback.from_user.id, **callback_context(callback))
+        active_session = await repo.get_active_session(
+            session,
+            callback.from_user.id,
+            user.mode,
+            create_if_missing=False,
+            **callback_context(callback),
+        )
         if active_session:
-            await repo.clear_history(session, callback.from_user.id, session_id=active_session.id)
+            await repo.clear_history(session, callback.from_user.id, session_id=active_session.id, **callback_context(callback))
     await callback.answer("История активной сессии очищена!")
 
 @router.callback_query(F.data == "toggle_tts")
@@ -665,7 +694,7 @@ def settings_mode_text(user) -> str:
 
 async def _refresh_choice_screen(callback: types.CallbackQuery, field_name: str):
     async with async_session() as session:
-        user = await repo.get_or_create_user(session, callback.from_user.id)
+        user = await repo.get_or_create_user(session, callback.from_user.id, **callback_context(callback))
 
     screens = {
         "ordinary_text_model": (
@@ -739,7 +768,7 @@ async def _refresh_choice_screen(callback: types.CallbackQuery, field_name: str)
 @router.callback_query(F.data == "open_music_mode")
 async def callback_open_music_mode(callback: types.CallbackQuery):
     async with async_session() as session:
-        user = await repo.get_or_create_user(session, callback.from_user.id)
+        user = await repo.get_or_create_user(session, callback.from_user.id, **callback_context(callback))
     await callback.answer()
     await callback.message.edit_text(
         "🎵 Музыка\n\n"
@@ -758,8 +787,8 @@ async def callback_open_music_mode(callback: types.CallbackQuery):
 @router.callback_query(F.data == "open_sessions")
 async def callback_open_sessions(callback: types.CallbackQuery):
     async with async_session() as session:
-        user = await repo.get_or_create_user(session, callback.from_user.id)
-        sessions = await repo.list_sessions(session, callback.from_user.id)
+        user = await repo.get_or_create_user(session, callback.from_user.id, **callback_context(callback))
+        sessions = await repo.list_sessions(session, callback.from_user.id, **callback_context(callback))
     await callback.answer()
     await callback.message.edit_text(
         sessions_text(user, sessions),
@@ -771,7 +800,7 @@ async def callback_open_sessions(callback: types.CallbackQuery):
 @router.callback_query(F.data == "open_settings")
 async def callback_open_settings(callback: types.CallbackQuery):
     async with async_session() as session:
-        user = await repo.get_or_create_user(session, callback.from_user.id)
+        user = await repo.get_or_create_user(session, callback.from_user.id, **callback_context(callback))
     await callback.answer()
     await callback.message.edit_text(
         settings_hub_text(user),
@@ -783,7 +812,7 @@ async def callback_open_settings(callback: types.CallbackQuery):
 @router.callback_query(F.data == "settings_main")
 async def callback_settings_main(callback: types.CallbackQuery):
     async with async_session() as session:
-        user = await repo.get_or_create_user(session, callback.from_user.id)
+        user = await repo.get_or_create_user(session, callback.from_user.id, **callback_context(callback))
     await callback.answer()
     await callback.message.edit_text(
         settings_hub_text(user),
@@ -795,7 +824,7 @@ async def callback_settings_main(callback: types.CallbackQuery):
 @router.callback_query(F.data == "settings_models")
 async def callback_settings_models(callback: types.CallbackQuery):
     async with async_session() as session:
-        user = await repo.get_or_create_user(session, callback.from_user.id)
+        user = await repo.get_or_create_user(session, callback.from_user.id, **callback_context(callback))
     await callback.answer()
     await callback.message.edit_text(
         settings_models_text(user),
@@ -807,7 +836,7 @@ async def callback_settings_models(callback: types.CallbackQuery):
 @router.callback_query(F.data == "settings_voice")
 async def callback_settings_voice(callback: types.CallbackQuery):
     async with async_session() as session:
-        user = await repo.get_or_create_user(session, callback.from_user.id)
+        user = await repo.get_or_create_user(session, callback.from_user.id, **callback_context(callback))
     await callback.answer()
     await callback.message.edit_text(
         settings_voice_text(user),
@@ -849,7 +878,7 @@ async def callback_settings_voice_model(callback: types.CallbackQuery):
 @router.callback_query(F.data == "settings_mode")
 async def callback_settings_mode(callback: types.CallbackQuery):
     async with async_session() as session:
-        user = await repo.get_or_create_user(session, callback.from_user.id)
+        user = await repo.get_or_create_user(session, callback.from_user.id, **callback_context(callback))
     await callback.answer()
     await callback.message.edit_text(
         settings_mode_text(user),
@@ -861,7 +890,7 @@ async def callback_settings_mode(callback: types.CallbackQuery):
 @router.callback_query(F.data == "settings_web")
 async def callback_settings_web(callback: types.CallbackQuery):
     async with async_session() as session:
-        user = await repo.get_or_create_user(session, callback.from_user.id)
+        user = await repo.get_or_create_user(session, callback.from_user.id, **callback_context(callback))
     await callback.answer()
     await callback.message.edit_text(
         settings_web_text(user),
@@ -873,7 +902,7 @@ async def callback_settings_web(callback: types.CallbackQuery):
 @router.callback_query(F.data == "settings_rp")
 async def callback_settings_rp(callback: types.CallbackQuery):
     async with async_session() as session:
-        user = await repo.get_or_create_user(session, callback.from_user.id)
+        user = await repo.get_or_create_user(session, callback.from_user.id, **callback_context(callback))
     await callback.answer()
     await callback.message.edit_text(
         settings_rp_text(user),
@@ -917,7 +946,7 @@ async def callback_web_once_cancel(callback: types.CallbackQuery):
 async def callback_toggle_tts_refresh(callback: types.CallbackQuery):
     async with async_session() as session:
         is_enabled = await repo.toggle_tts(session, callback.from_user.id)
-        user = await repo.get_or_create_user(session, callback.from_user.id)
+        user = await repo.get_or_create_user(session, callback.from_user.id, **callback_context(callback))
     await callback.answer(f"Авто-озвучка {'включена' if is_enabled else 'выключена'}")
     await callback.message.edit_text(
         settings_voice_text(user),
@@ -1031,7 +1060,7 @@ async def callback_set_rp_style(callback: types.CallbackQuery):
 @router.callback_query(F.data == "sessions_back_to_menu")
 async def callback_sessions_back_to_menu(callback: types.CallbackQuery):
     async with async_session() as session:
-        user = await repo.get_or_create_user(session, callback.from_user.id)
+        user = await repo.get_or_create_user(session, callback.from_user.id, **callback_context(callback))
     await callback.answer()
     await callback.message.edit_text(
         build_start_text(user, callback.from_user.full_name or "Пользователь", callback.from_user.id),
@@ -1044,9 +1073,9 @@ async def callback_sessions_back_to_menu(callback: types.CallbackQuery):
 async def callback_switch_session(callback: types.CallbackQuery):
     session_id = int(callback.data.replace("switch_session_", ""))
     async with async_session() as session:
-        switched = await repo.switch_active_session(session, callback.from_user.id, session_id)
-        user = await repo.get_or_create_user(session, callback.from_user.id)
-        sessions = await repo.list_sessions(session, callback.from_user.id)
+        switched = await repo.switch_active_session(session, callback.from_user.id, session_id, **callback_context(callback))
+        user = await repo.get_or_create_user(session, callback.from_user.id, **callback_context(callback))
+        sessions = await repo.list_sessions(session, callback.from_user.id, **callback_context(callback))
     if not switched:
         await callback.answer("Сессия не найдена", show_alert=True)
         return
@@ -1062,9 +1091,9 @@ async def callback_switch_session(callback: types.CallbackQuery):
 async def callback_archive_session(callback: types.CallbackQuery):
     session_id = int(callback.data.replace("archive_session_", ""))
     async with async_session() as session:
-        archived = await repo.archive_session(session, callback.from_user.id, session_id)
-        user = await repo.get_or_create_user(session, callback.from_user.id)
-        sessions = await repo.list_sessions(session, callback.from_user.id)
+        archived = await repo.archive_session(session, callback.from_user.id, session_id, **callback_context(callback))
+        user = await repo.get_or_create_user(session, callback.from_user.id, **callback_context(callback))
+        sessions = await repo.list_sessions(session, callback.from_user.id, **callback_context(callback))
     if not archived:
         await callback.answer("Сессия не найдена", show_alert=True)
         return
@@ -1091,9 +1120,10 @@ async def callback_new_session(callback: types.CallbackQuery):
             title=title,
             scenario=title if mode == MODE_RP else None,
             activate=True,
+            **callback_context(callback),
         )
-        user = await repo.get_or_create_user(session, callback.from_user.id)
-        sessions = await repo.list_sessions(session, callback.from_user.id)
+        user = await repo.get_or_create_user(session, callback.from_user.id, **callback_context(callback))
+        sessions = await repo.list_sessions(session, callback.from_user.id, **callback_context(callback))
     await callback.answer(f"Создана сессия: {chat_session.title}")
     await callback.message.edit_text(
         sessions_text(user, sessions),

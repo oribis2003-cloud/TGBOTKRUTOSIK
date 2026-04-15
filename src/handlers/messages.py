@@ -13,6 +13,13 @@ from src.handlers.common import is_owner
 logger = logging.getLogger(__name__)
 router = Router()
 
+def message_context(message: types.Message) -> dict:
+    return {
+        "chat_id": message.chat.id,
+        "message_thread_id": getattr(message, "message_thread_id", None),
+    }
+
+
 # Паттерны для перехвата тегов генерации
 IMAGE_TAG_RE = re.compile(r'\[GEN_IMAGE:\s*(.+?)\]', re.IGNORECASE)
 MUSIC_TAG_RE = re.compile(r'\[GEN_MUSIC:\s*(.+?)\]', re.IGNORECASE)
@@ -53,6 +60,7 @@ async def process_media_tags(
     image_model: str | None = None,
     music_model: str | None = None,
     allow_image_generation: bool = True,
+    message_thread_id: int | None = None,
 ):
     """
     Ищет теги [GEN_IMAGE: ...] и [GEN_MUSIC: ...] в ответе LLM.
@@ -64,7 +72,7 @@ async def process_media_tags(
         img_prompt = img_prompt.strip()
         if not img_prompt:
             continue
-        status_msg = await bot.send_message(chat_id, "🎨 Генерирую изображение...")
+        status_msg = await bot.send_message(chat_id, "🎨 Генерирую изображение...", message_thread_id=message_thread_id)
         stop = asyncio.Event()
         action_task = asyncio.create_task(keep_action(bot, chat_id, "upload_photo", stop))
         try:
@@ -73,13 +81,13 @@ async def process_media_tags(
             await action_task
             await status_msg.delete()
             if len(image_urls) == 1:
-                await bot.send_photo(chat_id, photo=image_urls[0], caption=f"✨ {img_prompt[:200]}")
+                await bot.send_photo(chat_id, photo=image_urls[0], caption=f"✨ {img_prompt[:200]}", message_thread_id=message_thread_id)
             else:
                 media = []
                 for index, image_url in enumerate(image_urls[:10]):
                     caption = f"✨ {img_prompt[:200]}" if index == 0 else None
                     media.append(types.InputMediaPhoto(media=image_url, caption=caption))
-                await bot.send_media_group(chat_id, media=media)
+                await bot.send_media_group(chat_id, media=media, message_thread_id=message_thread_id)
         except Exception as e:
             stop.set()
             await action_task
@@ -91,7 +99,7 @@ async def process_media_tags(
         music_prompt = music_prompt.strip()
         if not music_prompt:
             continue
-        status_msg = await bot.send_message(chat_id, "🎵 Генерирую музыку...")
+        status_msg = await bot.send_message(chat_id, "🎵 Генерирую музыку...", message_thread_id=message_thread_id)
         stop = asyncio.Event()
         action_task = asyncio.create_task(keep_action(bot, chat_id, "upload_voice", stop))
         try:
@@ -99,7 +107,7 @@ async def process_media_tags(
             stop.set()
             await action_task
             await status_msg.delete()
-            await bot.send_audio(chat_id, audio=music_url, caption=f"🎼 {music_prompt[:200]}")
+            await bot.send_audio(chat_id, audio=music_url, caption=f"🎼 {music_prompt[:200]}", message_thread_id=message_thread_id)
         except Exception as e:
             stop.set()
             await action_task
@@ -111,7 +119,12 @@ async def handle_text(message: types.Message, bot: Bot):
     if not is_owner(message.from_user.id): return
 
     async with async_session() as session:
-        user = await repo.get_or_create_user(session, message.from_user.id)
+        user = await repo.get_or_create_user(
+            session,
+            message.from_user.id,
+            chat_id=message.chat.id,
+            message_thread_id=getattr(message, "message_thread_id", None),
+        )
 
     # Статус: думаю
     status_msg = await message.reply("🧠 Думаю...")
@@ -119,7 +132,13 @@ async def handle_text(message: types.Message, bot: Bot):
     action_task = asyncio.create_task(keep_action(bot, message.chat.id, "typing", stop))
 
     try:
-        reply_text = await chat(message.from_user.id, user.mode, message.text, extra_system=user.rp_scenario)
+        reply_text = await chat(
+            message.from_user.id,
+            user.mode,
+            message.text,
+            extra_system=user.rp_scenario,
+            **message_context(message),
+        )
         stop.set()
         await action_task
 
@@ -168,6 +187,7 @@ async def handle_text(message: types.Message, bot: Bot):
             image_model=user.image_model,
             music_model=user.music_model,
             allow_image_generation=allow_image_generation,
+            message_thread_id=getattr(message, "message_thread_id", None),
         )
 
     except Exception as e:
@@ -200,11 +220,22 @@ async def handle_voice(message: types.Message, bot: Bot):
         await status_msg.edit_text(f"🎤 Вы сказали: {transcribed_text}\n\n🧠 Думаю...")
 
         async with async_session() as session:
-            user = await repo.get_or_create_user(session, message.from_user.id)
+            user = await repo.get_or_create_user(
+                session,
+                message.from_user.id,
+                chat_id=message.chat.id,
+                message_thread_id=getattr(message, "message_thread_id", None),
+            )
 
         stop2 = asyncio.Event()
         action_task2 = asyncio.create_task(keep_action(bot, message.chat.id, "typing", stop2))
-        reply_text = await chat(message.from_user.id, user.mode, transcribed_text, extra_system=user.rp_scenario)
+        reply_text = await chat(
+            message.from_user.id,
+            user.mode,
+            transcribed_text,
+            extra_system=user.rp_scenario,
+            **message_context(message),
+        )
         stop2.set()
         await action_task2
 
@@ -244,6 +275,7 @@ async def handle_voice(message: types.Message, bot: Bot):
             image_model=user.image_model,
             music_model=user.music_model,
             allow_image_generation=allow_image_generation,
+            message_thread_id=getattr(message, "message_thread_id", None),
         )
 
     except Exception as e:

@@ -13,6 +13,13 @@ from src.services.llm_router import build_music_generation_prompt, plan_music_re
 router = Router()
 music_wizard_state: dict[int, dict] = {}
 
+
+def message_context(message: types.Message) -> dict:
+    return {
+        "chat_id": message.chat.id,
+        "message_thread_id": getattr(message, "message_thread_id", None),
+    }
+
 MUSIC_GENRE_OPTIONS = {
     "lofi": "Lo-fi",
     "electro_house": "Electro House",
@@ -141,7 +148,7 @@ async def _generate_music_from_request(message: types.Message, bot: Bot, user_id
 
     try:
         async with async_session() as session:
-            user = await repo.get_or_create_user(session, user_id)
+            user = await repo.get_or_create_user(session, user_id, **message_context(message))
         plan = await plan_music_request(prompt)
         generation_prompt = build_music_generation_prompt(plan)
         music_url = await kie.generate_music(generation_prompt, model=user.music_model)
@@ -160,7 +167,12 @@ async def _generate_music_from_request(message: types.Message, bot: Bot, user_id
                 caption_lines.append("")
                 caption_lines.append("Фрагмент текста:")
                 caption_lines.append(preview_text)
-        await bot.send_audio(message.chat.id, audio=music_url, caption="\n".join(caption_lines)[:1024])
+        await bot.send_audio(
+            message.chat.id,
+            audio=music_url,
+            caption="\n".join(caption_lines)[:1024],
+            message_thread_id=getattr(message, "message_thread_id", None),
+        )
     except Exception as e:
         stop.set()
         await action_task
@@ -181,19 +193,24 @@ async def cmd_image(message: types.Message, bot: Bot):
 
     try:
         async with async_session() as session:
-            user = await repo.get_or_create_user(session, message.from_user.id)
+            user = await repo.get_or_create_user(session, message.from_user.id, **message_context(message))
         image_urls = await kie.generate_images(prompt, model=user.image_model)
         stop.set()
         await action_task
         await msg.delete()
         if len(image_urls) == 1:
-            await bot.send_photo(message.chat.id, photo=image_urls[0], caption=f"✨ {prompt}")
+            await bot.send_photo(
+                message.chat.id,
+                photo=image_urls[0],
+                caption=f"✨ {prompt}",
+                message_thread_id=getattr(message, "message_thread_id", None),
+            )
         else:
             media = []
             for index, image_url in enumerate(image_urls[:10]):
                 caption = f"✨ {prompt}" if index == 0 else None
                 media.append(types.InputMediaPhoto(media=image_url, caption=caption))
-            await bot.send_media_group(message.chat.id, media=media)
+            await bot.send_media_group(message.chat.id, media=media, message_thread_id=getattr(message, "message_thread_id", None))
     except Exception as e:
         stop.set()
         await action_task
