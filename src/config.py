@@ -30,9 +30,9 @@ WEBAPP_SECRET: str = _env_str("WEBAPP_SECRET", "dev-chronos-webapp-secret")
 KIE_CALLBACK_URL: str = _env_str("KIE_CALLBACK_URL", "https://example.com/kie-callback")
 
 # --- Provider model IDs / backend profiles ---
-# xAI: safer default is the stable alias. Users can pin a newer model in .env.
-GROK_MODEL = _env_str("GROK_MODEL", "grok-4")
-GROK_WEB_MODEL = _env_str("GROK_WEB_MODEL", "grok-4")
+# xAI: safer default is a fast non-reasoning profile for lower latency.
+GROK_MODEL = _env_str("GROK_MODEL", "grok-4-1-fast-non-reasoning")
+GROK_WEB_MODEL = _env_str("GROK_WEB_MODEL", "grok-4-1-fast-non-reasoning")
 QWEN_MODEL = _env_str("QWEN_MODEL", "accounts/fireworks/models/qwen3p6-plus")
 
 # Kie / WaveSpeed-compatible backend model ids.
